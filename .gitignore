@@ -1,0 +1,14 @@
+# Archivos generados por Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+tfplan
+
+# Paquete compilado y respuestas de prueba de la Lambda
+function.zip
+response.json
+
+# Archivos temporales de Python
+__pycache__/
+*.pyc
