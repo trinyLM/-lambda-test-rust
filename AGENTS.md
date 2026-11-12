@@ -54,12 +54,85 @@ Parte de la plantilla reutilizable que construimos previamente para Python, adap
 2. Se verificó la instalación de Rust (`rustc`, `cargo`), `cargo-lambda` y `zig`.
 3. Se crearon y explicaron [`Cargo.toml`](Cargo.toml) y [`src/main.rs`](src/main.rs) con el Hola Mundo en Rust, y se eliminó `src/main.py`.
 4. Se resolvieron los bloqueos de proxy y de `os error 4551` en Windows 11, logrando compilar exitosamente el binario para Linux con `cargo lambda build --release --output-format zip`.
+5. **Análisis de Infraestructura Corporativa Terraform y Pipeline CI/CD (Completado en sesión de estudio)**:
+   - Se analizó paso a paso el módulo corporativo de Terraform para Lambdas en:
+     `C:\Users\triny\OneDrive\Escritorio\DevSecOps\CICD\Deployment\Lambdas\cc-inf-lambda-terraform\cc-inf-lambda-terraform-master`
+   - Se analizó paso a paso la Shared Library de Jenkins / Pipeline CI/CD en:
+     `C:\Users\triny\OneDrive\Escritorio\DevSecOps\CICD\Deployment\Lambdas\libraries` (`deployLambda.groovy`).
+   - Se creó el documento dedicado **[`DEPLOY-PF.md`](DEPLOY-PF.md)** con la guía detallada de todo el flujo de la pipeline y del módulo de Terraform clonado.
+
+---
+
+## Resumen del Estudio: Infraestructura Corporativa (`cc-inf-lambda-terraform`) y Pipeline (`libraries`)
+
+### 1. Módulo de Terraform (`cc-inf-lambda-terraform-master`)
+- **`providers.tf`**: Define `hashicorp/aws` (`6.56.0`) y `hashicorp/random` (`3.5.0`).
+- **`variables.tf`**: Variables de entrada que se llenan mediante el `.auto.tfvars` generado por el pipeline.
+- **`datasources.tf` (`data` vs `resource`)**:
+  - Consulta recursos que **ya existen en AWS** (creados por Redes/Seguridad):
+    - `aws_vpc.default` y `aws_subnets.default` (filtrados por `tag:Name`).
+    - `aws_security_group.find_by_tagName` (filtrado por `Name` y `vpc-id`).
+    - `aws_iam_role.find_by_name` (si `is_create_role = false`).
+    - `aws_lambda_layer_version.lambda_layers` (busca los ARNs de los layers).
+    - `aws_sns_topic.this` (tópico SNS usado como Dead Letter Queue - DLQ).
+    - `aws_kms_alias.this` (llave KMS para cifrar el Log Group de CloudWatch).
+    - `aws_caller_identity.current`, `aws_region.aws_current_region`, `aws_partition.current`.
+- **`locals.tf` (Variables internas calculadas y lógica en HCL)**:
+  - Diferencia clave explicada: `variable` son datos crudos de entrada (`.tfvars`), mientras que `locals` son fórmulas internas para transformar datos antes de usarlos en `main.tf`.
+  - Expresiones analizadas:
+    - **Mapa fijo (`log_retention`)**: Define `14` días para ambientes bajos (`dev`, `integracion`, `qa`, `stage`) y `731` días para `prod` (consultado con `lookup()`).
+    - **Interpolación de strings (`scheduler_target_role_arn`)**: Construye el ARN del rol de EventBridge Scheduler.
+    - **Operador ternario `condición ? verdadero : falso` (`valid_schedule_expression`, `security_group`)**: Equivalente al `if/else` en Terraform.
+    - **List Comprehension `[for ... in ... : ...]` (`layers`)**: Transforma la lista de nombres de layers en una lista de ARNs.
+    - **`zipmap` + `range` (`rule_names`)**: Asigna nombres cortos (`R1`, `R2`...) a cada expresión `cron(...)` de EventBridge.
+- **`main.tf` (Las 8 piezas que crea/configura)**:
+  1. `backend "s3"` con plantillas `{{S3NAME}}`, `{{TFSTATE}}`, `{{AWSREGION}}` y bloqueo en DynamoDB (`ddb-lock-{{S3NAME}}`).
+  2. `aws_cloudwatch_log_group.default`: Crea `/aws/lambda/${var.function_name}` con retención de días según el ambiente y cifrado KMS.
+  3. `module "lambda-role"`: Módulo externo en GitLab (`cc-rsc-iam-role-terraform.git`) que crea el rol IAM de ejecución si `is_create_role = true`.
+  4. `aws_lambda_function.default`: Crea la Lambda conectando VPC (`dynamic "vpc_config"`), `layers`, variables de entorno cifradas con `kms_key_arn`, X-Ray (`tracing_config = "Active"`) y DLQ (`dead_letter_config` hacia SNS).
+  5. `aws_lambda_function_event_invoke_config.example`: Configura *Fail Fast* asíncrono (`maximum_retry_attempts = 0`, `maximum_event_age_in_seconds = 60`).
+  6. `aws_lambda_alias.default`: Crea alias opcionales y pesos de tráfico (`routing_config`).
+  7. `aws_lambda_permission.default`: Si `authorizer_lbd = true`, autoriza a `apigateway.amazonaws.com` a invocar la Lambda.
+  8. `aws_scheduler_schedule.lambda_schedule` + `aws_lambda_permission.allow_scheduler`: Si `configScheduler = true`, crea reglas de horario en EventBridge Scheduler (`scheduler.amazonaws.com`) para invocar la Lambda.
+
+### 2. Pipeline CI/CD de Despliegue (`libraries/deployLambda.groovy`)
+Equivalente empresarial y automatizado de nuestro `deploy.ps1`:
+1. **Asunción de Rol por Ambiente (`fullDeployment` -> `General.getCredentialsForAssumeRole` -> `Aws.assumeRole`)**:
+   - Según la rama (`integration`, `qa`, `uat`, `fix`, `prod`), ejecuta `aws sts assume-role` hacia la cuenta de AWS correspondiente e inyecta `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` y `AWS_SESSION_TOKEN` con `withAWSEnv`.
+2. **Validación de Parámetros (`Stage: Parameter validation` -> `General.initVars`)**:
+   - Lee `aws/parameters.json` y `env.cicd.json` del repositorio de la Lambda.
+   - Lee el catálogo maestro `resources/properties-lambda.json`.
+   - Consulta el bucket S3 de estados en SSM (`var-pf-generic-s3terraformbackend`), valida que los parámetros SSM existan y verifica compatibilidad de `runtime` entre la Lambda y sus Layers.
+3. **Calidad y Seguridad (`Semgrep`, `Sonar`, `Checkmarx`)**:
+   - Ejecuta escaneos SAST en `integracion` y `qa`.
+4. **Empaquetado vs Descarga (`Stage: Build` vs `Stage: Download Artifact`)**:
+   - En `integracion`: `Compilacion.compilaImagen()` empaqueta el código en `lambda.zip` (con `zip` para Python o contenedor Docker para Node.js).
+   - En `qa`, `uat`, `prod`: **No recompila**; `General.downloadBinary()` descarga el `.zip` certificado desde **JFrog Artifactory**.
+5. **Descarga de Terraform (`Stage: Download Terraform Modules` -> `Git.cloneLbdTerraformModules` + `Parametry.setTerraformKey`)**:
+   - Clona `cc-inf-lambda-terraform` y reemplaza `{{S3NAME}}`, `{{TFSTATE}}` y `{{AWSREGION}}` en `main.tf`.
+6. **Construcción Dinámica de `.tfvars` (`Stage: TFVars construction` -> `Parametry.writeTfvars`)**:
+   - Genera `aws/aws-params-${environment}.auto.tfvars` combinando `aws/parameters.json` + `resources/properties-lambda.json` + parámetros transversales en AWS SSM (KMS alias de logs, SNS DLQ, Kafka cluster, OpenTelemetry).
+7. **Despliegue con Terraform (`Stage: Deploy` -> `Compilacion.ejecutaDeploy`)**:
+   - Ejecuta `terraform init -reconfigure -upgrade` y `terraform apply -lock=false -var-file="aws/aws-params-${environmentAux}.auto.tfvars" -auto-approve`.
+8. **Post-Despliegue (`Upload Artifactory`, `Confluence`, `sendDeploymentMetadata`)**:
+   - Sube el artefacto versionado a Artifactory, adjunta PDFs de evidencias en Confluence e invoca una Lambda de inventario (Architecture Hub).
+
+### 3. Significado de las 6 Propiedades en `resources/properties-lambda.json`
+Agrupadas por ambiente (`integracion`, `qa`, `uat`, `fix`, `preprod`, `prod`) y por Security Group (`SG-PF-LBD-NEW`, `SG-LBD-AUTHORIZER`, `SG-LBD-SUBMITJOB`):
+- **`vpc_tagName`**: Nombre (`tag:Name`) de la red privada virtual (VPC) donde vivirá la Lambda para conectarse a recursos internos.
+- **`subnet_ids`**: Lista de nombres (`tag:Name`) de las subredes privadas en distintas Zonas de Disponibilidad (ej. `2a`, `2b`) para Alta Disponibilidad.
+- **`profileAWS`** y **`shortcut_business_unit`**: Identificadores de la unidad de negocio (`purpose-financial` / `pf` vs `loan-management-system` / `lms`), usados para nombrar el estado `.tfstate` y etiquetar la infraestructura.
+- **`policy_names_to_attach`**: Políticas IAM que se adjuntan al rol de ejecución de la Lambda (ej. `AWSLambdaBasicExecutionRole-VPC` o `AWSLambdaVPCAccessExecutionRole` para crear interfaces de red ENI en la VPC + `MW-LAMBDAS-GENERIC` para permisos comunes).
+- **`kms_key_arn`**: ARN de la llave KMS administrada por la empresa (CMK) en esa cuenta de AWS para cifrar las variables de entorno de la Lambda.
+
+---
 
 ### Plan Paso a Paso al Reanudar la Sesión:
-1. **Paso 4 (Adaptar Terraform y `deploy.ps1` para Rust)**:
+1. **Paso 4 (Adaptar Terraform y `deploy.ps1` para Rust en `lambda-test-rust`)**:
    - En `variables.tf` y `aws-params-dev.auto.tfvars`: Cambiar `runtime` de `"python3.12"` a `"provided.al2023"`.
    - En `main.tf`: Cambiar `handler` de `"main.lambda_handler"` a `"bootstrap"` y actualizar la descripción.
    - En `.gitignore`: Agregar `target/` y `Cargo.lock` (opcional) de Rust.
    - En `deploy.ps1`: Reemplazar `Compress-Archive` por la compilación con `cargo lambda build --release --output-format zip` y copiar el `bootstrap.zip` generado (desde `target/lambda/$RepoName/bootstrap.zip` o `$env:CARGO_TARGET_DIR\lambda\$RepoName\bootstrap.zip`) hacia `.\function.zip` para que Terraform (`filebase64sha256("${path.module}/function.zip")`) siga funcionando igual.
-2. **Paso 5 (Desplegar en AWS con `.\deploy.ps1` y actualizar `README.md`)**:
-   - Ejecutar `.\deploy.ps1`, verificar permisos del bucket S3 para `lambdas/lambda-test-rust/terraform.tfstate`, aplicar los cambios en AWS, invocar la Lambda para probar la respuesta `"hola mundo desde Rust"` y documentar todo en `README.md`.
+2. **Paso 5 (Desplegar en AWS con `.\deploy.ps1` y practicar mejoras de Terraform)**:
+   - Ejecutar `.\deploy.ps1`, verificar permisos del bucket S3 para `lambdas/lambda-test-rust/terraform.tfstate`, aplicar los cambios en AWS e invocar la Lambda para probar la respuesta `"hola mundo desde Rust"`.
+   - Ir incorporando gradualmente a nuestro Terraform de práctica conceptos aprendidos del módulo corporativo (como `aws_cloudwatch_log_group` con `retention_in_days`, `locals`, `environment { variables = ... }`, etc.).
