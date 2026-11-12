@@ -12,3 +12,6 @@ response.json
 # Archivos temporales de Python
 __pycache__/
 *.pyc
+
+# Artefactos de compilación de Rust
+target/
