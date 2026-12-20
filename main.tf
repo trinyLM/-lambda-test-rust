@@ -37,21 +37,22 @@ resource "aws_iam_role_policy_attachment" "lambda_basic_logs" {
 # ==========================================================================
 resource "aws_lambda_function" "lambda_fn" {
   function_name = var.lambda_name
-  description   = "Lambda ${var.lambda_name} (${var.environment}) en Python desplegada con Terraform"
+  description   = "Lambda ${var.lambda_name} (${var.environment}) en Rust desplegada con Terraform"
 
-  # Ruta al .zip generado previamente por PowerShell en deploy.ps1
+  # Ruta al .zip generado previamente por cargo-lambda en deploy.ps1
+  # (contiene en su raiz el binario ejecutable de Linux llamado "bootstrap")
   filename = "${path.module}/function.zip"
 
   # Función nativa de Terraform que calcula el hash SHA256 en Base64 del .zip:
-  # Si modificas src/main.py y generas un nuevo function.zip, este hash cambia
-  # y Terraform detecta automáticamente que debe subir el nuevo código a AWS.
+  # Si modificas src/main.rs y generas un nuevo function.zip, este hash cambia
+  # y Terraform detecta automáticamente que debe subir el nuevo binario a AWS.
   source_code_hash = filebase64sha256("${path.module}/function.zip")
 
   # ARN del Rol de Ejecución creado en la Pieza 1
   role = aws_iam_role.lambda_exec_role.arn
 
-  # Formato: <nombre_archivo_sin_extension>.<nombre_funcion>
-  handler = "main.lambda_handler"
+  # Para Custom Runtime (provided.al2023), AWS busca y ejecuta el binario "bootstrap" en la raiz del .zip
+  handler = "bootstrap"
 
   # Parámetros leídos desde aws-params-${environmentAux}.auto.tfvars
   runtime     = var.runtime

@@ -15,9 +15,9 @@ variable "environment" {
 }
 
 variable "runtime" {
-  description = "Entorno de ejecucion de Python en AWS Lambda"
+  description = "Entorno de ejecucion en AWS Lambda (provided.al2023 para binarios compilados como Rust)"
   type        = string
-  default     = "python3.12"
+  default     = "provided.al2023"
 }
 
 variable "timeout" {

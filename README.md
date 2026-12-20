@@ -335,6 +335,23 @@ Al pasar de Python a **Rust**, la infraestructura base de AWS (Rol IAM, permisos
 > cargo lambda build --release --output-format zip
 > ```
 
+### Adaptación de Terraform y `deploy.ps1` para Rust (Paso 4)
+Para que nuestra plantilla original de Python funcione con el binario compilado de Rust sin cambiar la infraestructura base (IAM Role, CloudWatch Logs, Backend S3), se aplicaron 4 ajustes clave:
+
+1. **[`variables.tf`](variables.tf) y [`aws-params-dev.auto.tfvars`](aws-params-dev.auto.tfvars) (`runtime = "provided.al2023"`)**:
+   - AWS Lambda no ofrece un runtime administrado llamado `"rust"`. En su lugar, los lenguajes compilados utilizan un **Custom Runtime** sobre Amazon Linux 2023 (`provided.al2023`), donde el propio binario (vía `lambda_runtime`) se comunica con la Runtime API de AWS.
+2. **[`main.tf`](main.tf) (`handler = "bootstrap"` y descripción)**:
+   - Con `provided.al2023`, AWS Lambda ignora los nombres de módulo como `main.lambda_handler` y busca directamente un archivo ejecutable de Linux llamado **`bootstrap`** en la raíz del `.zip`.
+   - `filename` y `source_code_hash` siguen apuntando a `${path.module}/function.zip`: así Terraform detecta automáticamente cualquier cambio en `src/main.rs` en cuanto se genera un nuevo `.zip`.
+3. **[`deploy.ps1`](deploy.ps1) (Compilación cruzada con `cargo-lambda` y control de errores)**:
+   - Reemplaza `Compress-Archive` por `cargo lambda build --release --output-format zip`, que compila el código Rust para Linux (`x86_64`) usando `zig` y genera `bootstrap.zip`.
+   - Define automáticamente `$env:CARGO_TARGET_DIR = "C:\cargo-target"` (si no estaba definido) para evitar el bloqueo `os error 4551` de Windows 11 + OneDrive.
+   - Copia `$env:CARGO_TARGET_DIR\lambda\$RepoName\bootstrap.zip` hacia `.\function.zip` manteniendo el mismo contrato que espera Terraform.
+   - Verifica `$LASTEXITCODE` después de `cargo lambda build` y de los comandos de `terraform` para detener el script inmediatamente si un comando externo falla.
+4. **[`.gitignore`](.gitignore) (`target/` ignorado, `Cargo.lock` versionado)**:
+   - `target/` se ignora porque contiene artefactos pesados de compilación.
+   - `Cargo.lock` **sí se conserva en Git** (buena práctica oficial de Rust para binarios/aplicaciones) para garantizar compilaciones reproducibles con las mismas versiones exactas de dependencias.
+
 ---
 
 ## 11. Estudio de Caso Real: Módulo de Terraform Corporativo (`cc-inf-lambda-terraform`)

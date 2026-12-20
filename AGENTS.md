@@ -60,6 +60,12 @@ Parte de la plantilla reutilizable que construimos previamente para Python, adap
    - Se analizó paso a paso la Shared Library de Jenkins / Pipeline CI/CD en:
      `C:\Users\triny\OneDrive\Escritorio\DevSecOps\CICD\Deployment\Lambdas\libraries` (`deployLambda.groovy`).
    - Se creó el documento dedicado **[`DEPLOY-PF.md`](DEPLOY-PF.md)** con la guía detallada de todo el flujo de la pipeline y del módulo de Terraform clonado.
+6. **Paso 4 (Adaptación de Terraform y `deploy.ps1` para Rust — Completado)**:
+   - En `variables.tf` y `aws-params-dev.auto.tfvars`: Se cambió `runtime` de `"python3.12"` a `"provided.al2023"`.
+   - En `main.tf`: Se cambió `handler` de `"main.lambda_handler"` a `"bootstrap"` y se actualizaron la descripción y comentarios para Rust.
+   - En `deploy.ps1`: Se reemplazó `Compress-Archive` por `cargo lambda build --release --output-format zip` (usando `C:\cargo-target` por defecto si `$env:CARGO_TARGET_DIR` no está definido para evitar `os error 4551`), se copia `$env:CARGO_TARGET_DIR\lambda\$RepoName\bootstrap.zip` a `.\function.zip`, y se agregó validación de `$LASTEXITCODE` en los comandos externos.
+   - En `.gitignore`: Se mantuvo `target/` ignorado y `Cargo.lock` versionado (buena práctica oficial de Rust para binarios reproducibles).
+   - Se validaron `terraform fmt -check` y la sintaxis PowerShell de `deploy.ps1` sin errores.
 
 ---
 
@@ -128,11 +134,8 @@ Agrupadas por ambiente (`integracion`, `qa`, `uat`, `fix`, `preprod`, `prod`) y 
 ---
 
 ### Plan Paso a Paso al Reanudar la Sesión:
-1. **Paso 4 (Adaptar Terraform y `deploy.ps1` para Rust en `lambda-test-rust`)**:
-   - En `variables.tf` y `aws-params-dev.auto.tfvars`: Cambiar `runtime` de `"python3.12"` a `"provided.al2023"`.
-   - En `main.tf`: Cambiar `handler` de `"main.lambda_handler"` a `"bootstrap"` y actualizar la descripción.
-   - En `.gitignore`: Agregar `target/` y `Cargo.lock` (opcional) de Rust.
-   - En `deploy.ps1`: Reemplazar `Compress-Archive` por la compilación con `cargo lambda build --release --output-format zip` y copiar el `bootstrap.zip` generado (desde `target/lambda/$RepoName/bootstrap.zip` o `$env:CARGO_TARGET_DIR\lambda\$RepoName\bootstrap.zip`) hacia `.\function.zip` para que Terraform (`filebase64sha256("${path.module}/function.zip")`) siga funcionando igual.
-2. **Paso 5 (Desplegar en AWS con `.\deploy.ps1` y practicar mejoras de Terraform)**:
-   - Ejecutar `.\deploy.ps1`, verificar permisos del bucket S3 para `lambdas/lambda-test-rust/terraform.tfstate`, aplicar los cambios en AWS e invocar la Lambda para probar la respuesta `"hola mundo desde Rust"`.
-   - Ir incorporando gradualmente a nuestro Terraform de práctica conceptos aprendidos del módulo corporativo (como `aws_cloudwatch_log_group` con `retention_in_days`, `locals`, `environment { variables = ... }`, etc.).
+1. **Paso 5 (Desplegar en AWS con `.\deploy.ps1` y probar la invocación)**:
+   - Verificar en IAM si el bloque S3 de `devops-triny` permite `arn:aws:s3:::triny-terraform-states-841162666971/lambdas/*` (o actualizarlo para incluir `lambdas/lambda-test-rust/*`).
+   - Ejecutar `.\deploy.ps1`, revisar el `terraform plan`, aplicar los cambios en AWS e invocar la Lambda con AWS CLI (`aws lambda invoke`) para verificar la respuesta `"hola mundo desde Rust"`.
+2. **Paso 6 (Practicar mejoras de Terraform inspiradas en el módulo corporativo)**:
+   - Ir incorporando gradualmente conceptos aprendidos de `cc-inf-lambda-terraform` (como `aws_cloudwatch_log_group` con `retention_in_days`, `locals`, `environment { variables = ... }`, etc.).

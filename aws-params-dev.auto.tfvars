@@ -1,4 +1,4 @@
 environment = "dev"
-runtime     = "python3.12"
+runtime     = "provided.al2023"
 timeout     = 10
 memory_size = 128
