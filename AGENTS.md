@@ -66,6 +66,17 @@ Parte de la plantilla reutilizable que construimos previamente para Python, adap
    - En `deploy.ps1`: Se reemplazó `Compress-Archive` por `cargo lambda build --release --output-format zip` (usando `C:\cargo-target` por defecto si `$env:CARGO_TARGET_DIR` no está definido para evitar `os error 4551`), se copia `$env:CARGO_TARGET_DIR\lambda\$RepoName\bootstrap.zip` a `.\function.zip`, y se agregó validación de `$LASTEXITCODE` en los comandos externos.
    - En `.gitignore`: Se mantuvo `target/` ignorado y `Cargo.lock` versionado (buena práctica oficial de Rust para binarios reproducibles).
    - Se validaron `terraform fmt -check` y la sintaxis PowerShell de `deploy.ps1` sin errores.
+7. **Paso 5 (Despliegue y prueba en AWS — Completado)**:
+   - Se ejecutó el despliegue con `.\deploy.ps1` hacia AWS (`us-east-1`, estado remoto en S3) y se probó la invocación de la Lambda `lambda-test-rust` confirmando su funcionamiento exitoso.
+8. **Pipeline en Jenkins (`Jenkinsfile` homólogo a `deploy.ps1` — Completado)**:
+   - Se creó [`Jenkinsfile`](Jenkinsfile) (Declarative Pipeline para agente Linux/Docker con pasos `sh`) replicando 1 a 1 el flujo de `deploy.ps1` en modo automático (`cargo lambda build --release --output-format zip` -> `function.zip` -> `terraform init` -> `fmt`/`validate` -> `plan` -> `apply`).
+   - Lee el nombre del paquete desde `Cargo.toml` para garantizar coincidencia con `target/lambda/<nombre>/bootstrap.zip` y con la ruta del `.tfstate` en S3 sin depender del nombre del Job en Jenkins.
+   - Incluye `disableConcurrentBuilds()`, `-input=false`, soporte para `CARGO_TARGET_DIR` (por defecto `target`), `PATH` con `$HOME/.cargo/bin` y limpieza de `tfplan` en `post { always }`.
+9. **Paso 6 — Fase 1 (Synthetic Health-Checker DevOps en Rust — Completado y validado)**:
+   - Se agregaron en `Cargo.toml`: `reqwest` (con `default-features = false, features = ["rustls-tls", "json"]` para compilación cruzada sin OpenSSL), `thiserror = "2"` y features de `tokio` (`macros`, `rt-multi-thread`, `sync`, `time`).
+   - Se modularizó el código con documentación didáctica en [`src/error.rs`](src/error.rs), [`src/models.rs`](src/models.rs), [`src/checker.rs`](src/checker.rs) y [`src/main.rs`](src/main.rs).
+   - Se implementó concurrencia controlada (`Arc<Semaphore>` + `tokio::task::JoinSet`), reintentos con backoff, reutilización de `reqwest::Client` en *Cold Start*, clasificación `Healthy`/`Degraded`/`Down` y 6 pruebas unitarias (`cargo test`: 6 passed).
+   - Se verificó la compilación cruzada a Linux con `cargo lambda build --release --output-format zip`.
 
 ---
 
@@ -134,8 +145,7 @@ Agrupadas por ambiente (`integracion`, `qa`, `uat`, `fix`, `preprod`, `prod`) y 
 ---
 
 ### Plan Paso a Paso al Reanudar la Sesión:
-1. **Paso 5 (Desplegar en AWS con `.\deploy.ps1` y probar la invocación)**:
-   - Verificar en IAM si el bloque S3 de `devops-triny` permite `arn:aws:s3:::triny-terraform-states-841162666971/lambdas/*` (o actualizarlo para incluir `lambdas/lambda-test-rust/*`).
-   - Ejecutar `.\deploy.ps1`, revisar el `terraform plan`, aplicar los cambios en AWS e invocar la Lambda con AWS CLI (`aws lambda invoke`) para verificar la respuesta `"hola mundo desde Rust"`.
-2. **Paso 6 (Practicar mejoras de Terraform inspiradas en el módulo corporativo)**:
-   - Ir incorporando gradualmente conceptos aprendidos de `cc-inf-lambda-terraform` (como `aws_cloudwatch_log_group` con `retention_in_days`, `locals`, `environment { variables = ... }`, etc.).
+1. **Paso 6 — Fase 2 (Traits, Webhooks y pruebas con Mocks en Rust)**:
+   - Definir un `trait Notifier` (y/o `trait HttpProbe`) para aprender polimorfismo con Traits (`async` / `Box<dyn Trait>` o genéricos), enviar alertas a un webhook opcional (Discord/Slack/Telegram) leído desde variables de entorno inyectadas por Terraform (`environment { variables = ... }`).
+2. **Paso 6 — Fase 3 (Mejoras de Terraform inspiradas en `cc-inf-lambda-terraform`)**:
+   - Agregar `aws_cloudwatch_log_group` con `retention_in_days` + `locals.tf`, tags estándar, `EventBridge Scheduler` opcional o arquitectura `arm64`/Graviton2.

@@ -5,6 +5,12 @@ edition = "2021"
 
 [dependencies]
 lambda_runtime = "0.13"
+# reqwest con "rustls-tls" (TLS 100% en Rust puro) en lugar de OpenSSL del sistema:
+# clave para que la compilacion cruzada Windows -> Linux (cargo-lambda + zig) funcione sin fallos.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros"] }
+# thiserror permite definir enums de error limpios con derive(Error) y conversion automatica (#[from])
+thiserror = "2"
+# Features de tokio necesarias para concurrencia (JoinSet, Semaphore), timeouts/backoff y #[tokio::test]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }

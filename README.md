@@ -352,6 +352,85 @@ Para que nuestra plantilla original de Python funcione con el binario compilado 
    - `target/` se ignora porque contiene artefactos pesados de compilación.
    - `Cargo.lock` **sí se conserva en Git** (buena práctica oficial de Rust para binarios/aplicaciones) para garantizar compilaciones reproducibles con las mismas versiones exactas de dependencias.
 
+### Despliegue y prueba en AWS (Paso 5)
+Una vez adaptado Terraform y `deploy.ps1`, el despliegue y verificación se ejecutan así:
+```powershell
+.\deploy.ps1
+```
+Y para invocar la función desde AWS CLI (con el perfil que asume `devops-triny`):
+```powershell
+aws lambda invoke --function-name lambda-test-rust --payload '{}' response.json --profile devops
+Get-Content response.json
+```
+*(Resultado verificado exitosamente en AWS: `{"body":"hola mundo desde Rust","statusCode":200}`).*
+
+### Automatización en Jenkins ([`Jenkinsfile`](Jenkinsfile))
+Para ejecutar el mismo flujo de [`deploy.ps1`](deploy.ps1) desde un **Jenkins corriendo en Linux / contenedor Docker**, se creó el archivo declarativo [`Jenkinsfile`](Jenkinsfile) con stages equivalentes 1 a 1:
+
+| Paso en `deploy.ps1` (Windows) | Stage homólogo en `Jenkinsfile` (Linux/Docker) | Diferencia clave en CI/CD |
+| :--- | :--- | :--- |
+| `$RepoName = Split-Path -Leaf (Get-Location)` | `Preparar variables` | Lee `name` desde [`Cargo.toml`](Cargo.toml) porque en Jenkins la carpeta del workspace toma el nombre del Job y no necesariamente del repositorio. Así comparte el mismo estado en S3 (`lambdas/lambda-test-rust/terraform.tfstate`). |
+| `$env:CARGO_TARGET_DIR = "C:\cargo-target"` + `cargo lambda build` | `0. Compilar y empaquetar Rust (cargo-lambda)` | En Linux/Docker usa `${CARGO_TARGET_DIR:-target}` y agrega `$HOME/.cargo/bin` al `PATH`. Copia `bootstrap.zip` a `./function.zip`. |
+| `terraform -version` | `1. Verificar Terraform` | Verifica la versión instalada en el contenedor/agente. |
+| `terraform init -reconfigure -backend-config=...` | `2. Inicializar Terraform (Backend S3)` | Agrega `-input=false` para evitar bloqueos interactivos en CI. |
+| `terraform fmt` + `terraform validate` | `3. Validar sintaxis de archivos .tf` | Valida formato y sintaxis antes de planificar. |
+| `terraform plan ... -out=tfplan` | `4. Generar plan de despliegue (terraform plan)` | Valida que exista `aws-params-${ENV_AUX}.auto.tfvars` y genera `tfplan`. |
+| `Read-Host` + `terraform apply "tfplan"` | `5. Desplegar en AWS (terraform apply)` | Aplica automáticamente `tfplan` sin pausa interactiva (`-input=false`) y usa `disableConcurrentBuilds()` para proteger el lock del estado. |
+| `Remove-Item "tfplan"` | `post { always { sh 'rm -f tfplan' } }` | Limpia `tfplan` siempre, incluso si el build falla. |
+
+### Proyecto Práctico de Rust: Synthetic Health-Checker Concurrente (Paso 6 — Fase 1)
+La Lambda evolucionó de un "Hola Mundo" a un **Monitor Sintético de Endpoints (DevOps Health-Checker)** dividido en 4 módulos con documentación didáctica dentro del código:
+
+| Archivo | Responsabilidad | Conceptos clave de Rust aplicados |
+| :--- | :--- | :--- |
+| [`Cargo.toml`](Cargo.toml) | Dependencias (`reqwest` con `rustls-tls`, `tokio`, `thiserror`, `serde`) | Por qué usar `rustls-tls` en vez de OpenSSL para *cross-compilation* limpia con `cargo-lambda` + `zig`. |
+| [`src/error.rs`](src/error.rs) | Errores de validación e inicialización (`HealthCheckError`) | `Result<T, E>` en vez de excepciones, `thiserror` (`#[derive(Error)]`, `#[from]`) y operador `?`. |
+| [`src/models.rs`](src/models.rs) | Contratos JSON y agregación (`CheckRequest`, `TargetConfig`, `HealthStatus`, `HealthReport`) | `struct`, `enum` con datos (*Tagged Enum* en `serde`), `Option<T>`, valores por defecto (`#[serde(default)]`), `match` exhaustivo, `&self` (*borrowing*) vs transferencia de propiedad (*ownership*). |
+| [`src/checker.rs`](src/checker.rs) | Motor HTTP paralelo, reintentos con backoff y tests | Funciones puras con `&str`, `if let Some(...)`, concurrencia con `Arc<Semaphore>` + `tokio::task::JoinSet`, RAII (`Drop` del permiso del semáforo), iteradores (`.into_iter().map().collect()`) y pruebas unitarias (`#[cfg(test)]`). |
+| [`src/main.rs`](src/main.rs) | Arranque de la Lambda y handler | Organización con `mod`, reutilización de `reqwest::Client` en el *Cold Start* (prestado con `&client` en *Warm Starts*) y closures `move`. |
+
+#### Ejecutar pruebas unitarias en local:
+```powershell
+$env:CARGO_TARGET_DIR = "C:\cargo-target"
+cargo test
+```
+
+#### Payload JSON de ejemplo para probar en AWS Lambda:
+```json
+{
+  "max_concurrency": 3,
+  "targets": [
+    {
+      "name": "rick-and-morty-rick",
+      "url": "https://rickandmortyapi.com/api/character/1",
+      "expected_status": 200,
+      "max_latency_ms": 1500,
+      "expected_body_contains": "Rick Sanchez"
+    },
+    {
+      "name": "github-terraform-release",
+      "url": "https://api.github.com/repos/hashicorp/terraform/releases/latest",
+      "expected_status": 200,
+      "max_latency_ms": 2000
+    },
+    {
+      "name": "simular-latencia-degraded",
+      "url": "https://httpbin.org/delay/2",
+      "expected_status": 200,
+      "timeout_ms": 5000,
+      "max_latency_ms": 800
+    },
+    {
+      "name": "simular-error-down",
+      "url": "https://rickandmortyapi.com/api/character/999999",
+      "expected_status": 200,
+      "retries": 1
+    }
+  ]
+}
+```
+*(Nota: Si pruebas endpoints lentos o con reintentos, recuerda que `timeout` en `aws-params-dev.auto.tfvars` es `10` segundos; puedes subirlo si agregas muchos endpoints).*
+
 ---
 
 ## 11. Estudio de Caso Real: Módulo de Terraform Corporativo (`cc-inf-lambda-terraform`)
